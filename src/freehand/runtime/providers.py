@@ -29,6 +29,7 @@ import math
 import os
 import re
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -50,26 +51,62 @@ COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
-def model_extra_headers(cfg: dict[str, Any]) -> dict[str, str]:
-    """The extra_headers of the person's own connection with this address and key variable. Only that connection
-    is trusted with them: a session's config, which the model can edit, and --api-base are not."""
-    if cfg.get("provider") != CHAT or cfg.get("gateway") or not cfg.get("api_base"):
-        return {}
+def _own_connection(cfg: dict[str, Any], *, unnamed_is_active: bool = False) -> dict[str, Any] | None:
+    """The person's own settings for the connection a request goes to: the top level of their config.json, or the
+    saved connection config["connection_id"] names, when its address is the one being called. None for any other
+    address: --api-base and a session's config, which the model can edit, speak for nothing there. Copilot talks to
+    GitHub alone, through its official SDK. A config that names no connection is the flat "current" one, unless
+    *unnamed_is_active*: one that names the active saved connection then speaks for it."""
+    if cfg.get("provider") == COPILOT or not cfg.get("api_base"):
+        return None
     try:
         settings = json.loads((_auth.home() / "config.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001  (a task container without a home directory has no settings to read)
-        return {}
+        return None
     if not isinstance(settings, dict):
-        return {}
-    cid = cfg.get("connection_id") or "current"
-    if cid != (settings.get("active_connection") or "current"):
+        return None
+    active = settings.get("active_connection") or "current"
+    cid = cfg.get("connection_id") or (active if unnamed_is_active else "current")
+    if cid != active:
         profiles = settings.get("connections")
         profile = profiles.get(cid) if isinstance(profiles, dict) else None
         settings = profile.get("config") if isinstance(profile, dict) else {}
-    if (str(settings.get("api_base") or "").rstrip("/") != str(cfg["api_base"]).rstrip("/")
-            or (settings.get("api_key_env") or Chat.api_key_env) != (cfg.get("api_key_env") or Chat.api_key_env)):
+    if str(settings.get("api_base") or "").rstrip("/") != str(cfg["api_base"]).rstrip("/"):
+        return None
+    return settings
+
+
+def model_extra_headers(cfg: dict[str, Any]) -> dict[str, str]:
+    """The extra_headers of the person's own connection with this address and key variable. Only that connection
+    is trusted with them: a session's config, which the model can edit, and --api-base are not."""
+    if cfg.get("provider") != CHAT or cfg.get("gateway"):
+        return {}
+    settings = _own_connection(cfg)
+    if settings is None or (settings.get("api_key_env") or Chat.api_key_env) != (
+            cfg.get("api_key_env") or Chat.api_key_env):
         return {}
     return _auth.Store().model_headers(settings.get("extra_headers") or {})
+
+
+def verify_tls(cfg: dict[str, Any]) -> bool:
+    """Whether the model service's certificate is verified. `verify_tls: false` in the person's own config.json
+    turns it off, for a self-hosted service with a self-signed certificate. Only that file is trusted with it, and
+    only for the connection whose address is the one being called: a session's config, which the model can edit,
+    and --api-base are not (the same rule as extra headers). A gateway's address is not a connection's, so a gateway
+    keeps verifying."""
+    settings = _own_connection(cfg, unnamed_is_active=True)
+    return settings is None or settings.get("verify_tls") is not False
+
+
+def tls_context(cfg: dict[str, Any]) -> ssl.SSLContext | None:
+    """The SSL context a request to the model service verifies with: None leaves each library's own in place, and
+    a context that verifies nothing comes of `verify_tls: false` (see verify_tls)."""
+    if verify_tls(cfg):
+        return None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)   # no certificate check and no host name check either
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
 
 
 class StreamFailure(Exception):
@@ -404,7 +441,8 @@ class Responses:
         with _SocketTracker(agent) as tracker:
             agent._last_transport = "websocket"
             ws = ws_mod.WebSocket("ws" + url[len("http"):] if url.startswith("http") else url, headers,
-                                  timeout=response_timeout(agent), on_socket=tracker.track)
+                                  timeout=response_timeout(agent), on_socket=tracker.track,
+                                  ssl_context=tls_context(agent.cfg))
             agent._response_started = True
             request = {k: v for k, v in body.items() if k not in ("stream", "background")}
             request["type"] = "response.create"
@@ -562,7 +600,10 @@ class _SocketTracker:
             setter(None)
 
 
-def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
+def _abortable_opener(tracker: _SocketTracker, cfg: dict[str, Any] | None = None) -> urllib.request.OpenerDirector:
+    context = tls_context(cfg or {})
+    if context is not None:
+        context.post_handshake_auth = True      # what urllib's own HTTPS context asks for
     def wrap_create(orig: Any) -> Any:
         def create(*args: Any, **kwargs: Any) -> Any:
             return tracker.track(orig(*args, **kwargs))
@@ -589,7 +630,7 @@ def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
             # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
             return self.do_open(_HTTPSConn, req, context=self._context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(context=context))
 
 
 class _TrackedNetStream:
@@ -641,7 +682,7 @@ def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], r
     _auth.add_model_headers(req, extra_headers or {})
     try:
         with _SocketTracker(agent) as tracker:
-            with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:
+            with _abortable_opener(tracker, agent.cfg).open(req, timeout=response_timeout(agent)) as resp:
                 agent._response_started = True
                 agent._resp = resp
                 try:
@@ -1149,19 +1190,27 @@ VERTEX = re.compile(r"(?P<root>https?://[^/]+/v1)/projects/(?P<project>[^/]+)/lo
 
 
 def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
-                     google: bool = False) -> Any:
+                     google: bool = False, *, verify: ssl.SSLContext | None = None) -> Any:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
+
+    *verify*: the SSL context the service's certificate is checked against. None leaves the SDK's own; one that
+    checks nothing turns off verification (config `verify_tls: false`). It is passed to every proxy mount as well,
+    which would otherwise go on verifying, and to the Vertex client, which takes it only through an http_client.
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
     the model in the path and the API version in the body."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
+    mounts = {"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None}
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
-        kwargs["http_client"] = anthropic.DefaultHttpxClient(
-            mounts={"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None})
+        # verify=None would be passed on as an explicit argument, so it is added only when there is a context.
+        kwargs["http_client"] = (anthropic.DefaultHttpxClient(verify=verify, mounts=mounts) if verify is not None
+                                 else anthropic.DefaultHttpxClient(mounts=mounts))
+    elif verify is not None:
+        kwargs["http_client"] = anthropic.DefaultHttpxClient(verify=verify)
     vertex = VERTEX.fullmatch(base_url) if google else None
     if google and not vertex:
         raise ValueError(f"{base_url} is not a Vertex AI address like "
@@ -1443,8 +1492,9 @@ class Anthropic:
         if not token:
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message":
                                                              f"set {agent.cfg.get('api_key_env') or self.api_key_env}"}}))
+        verify: dict[str, Any] = {"verify": context} if (context := tls_context(agent.cfg)) is not None else {}
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
+                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google", **verify)
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)

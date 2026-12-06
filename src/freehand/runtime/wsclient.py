@@ -42,6 +42,8 @@ def _proxy_for(scheme: str, host: str) -> str | None:
 
 def _connect(host: str, port: int, scheme: str, timeout: float,
              on_socket: Callable[[socket.socket], Any] | None = None) -> socket.socket:
+    """The raw socket to *host*: a direct one, or a tunnel through the configured HTTP(S) proxy. A proxy's own TLS is
+    always verified: it is the network's, not the model service's, and only the service's may go unverified."""
     proxy_url = _proxy_for(scheme, host)
     if not proxy_url:
         raw = socket.create_connection((host, port), timeout=timeout)
@@ -86,13 +88,16 @@ def _connect(host: str, port: int, scheme: str, timeout: float,
 class WebSocket:
     def __init__(self, url: str, headers: dict[str, str], timeout: float = 1800.0,
                  handshake_timeout: float = 15.0,
-                 on_socket: Callable[[socket.socket], Any] | None = None) -> None:
+                 on_socket: Callable[[socket.socket], Any] | None = None,
+                 ssl_context: ssl.SSLContext | None = None) -> None:
         u = urllib.parse.urlparse(url)
         secure = u.scheme in ("wss", "https")
         host, port = u.hostname or "", u.port or (443 if secure else 80)
         ht = min(timeout, handshake_timeout)
         raw = _connect(host, port, u.scheme, ht, on_socket=on_socket)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
+        # ssl_context: None verifies the service; one without verification is the config's `verify_tls: false`.
+        self.sock = (ssl_context or ssl.create_default_context()).wrap_socket(raw, server_hostname=host) \
+            if secure else raw
         if secure and on_socket is not None:
             on_socket(self.sock)
         self.sock.settimeout(ht)

@@ -144,6 +144,33 @@ def test_custom_connection_key_gateway_and_extra_parameters_round_trip(client, c
     assert session.read_settings()["gateway"] == gateway
 
 
+def test_verify_tls_switch_saves_false_and_turns_verification_back_on(client, chrome_page):
+    start(chrome_page, client, wb.create(client))
+    open_models(chrome_page)
+    switch = '[data-section=models] [role=switch][aria-label="Verify TLS certificate"]'
+    chrome_page.eval("document.querySelector('[data-section=models] details').open = true")
+    assert chrome_page.eval(f"document.querySelector('{switch}').getAttribute('aria-checked')") == "true"
+    assert "verify_tls" not in session.read_settings()                     # the default is not written
+    for label, value in [("Protocol", "openai-chat"), ("Default model", "local-coder"),
+                         ("Endpoint", "https://selfhost.example/v1"), ("Authentication", "none")]:
+        fill(chrome_page, label, value)
+    chrome_page.eval(f"document.querySelector('{switch}').click()")
+    save(chrome_page)
+    loaded(chrome_page)
+    assert session.read_settings()["verify_tls"] is False
+    assert chrome_page.eval(f"document.querySelector('{switch}').getAttribute('aria-checked')") == "false"
+
+    # Saved again with the switch untouched, the connection keeps what it had.
+    save(chrome_page)
+    loaded(chrome_page)
+    assert session.read_settings()["verify_tls"] is False
+
+    chrome_page.eval(f"document.querySelector('{switch}').click()")
+    save(chrome_page)
+    loaded(chrome_page)
+    assert session.read_settings()["verify_tls"] is True                  # explicit: it was off before
+
+
 def test_invalid_json_and_failed_save_preserve_draft_and_do_not_change_settings(client, chrome_page):
     start(chrome_page, client, wb.create(client))
     open_models(chrome_page)

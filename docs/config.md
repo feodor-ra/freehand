@@ -34,6 +34,7 @@ replaced by defaults and never written over.
 | `auth` | `auto`, `chatgpt`, `api_key`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key |
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
 | `extra_headers` | `{"<header>": "<name>"}` (see below) | none | `openai-chat` only: extra headers for every request |
+| `verify_tls` | `true`, `false` | `true` | whether the model service's certificate is checked (see below) |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `bash_timeout_s` | seconds | `120` | how long a command runs when the model does not say |
 | `request_max_retries` | 0–100 | `4` | retries for HTTP 5xx and failed request connections |
@@ -44,8 +45,8 @@ replaced by defaults and never written over.
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
 | `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add`: see [MCP servers](usage.md#mcp-servers) |
 
-`model`, `api_base`, `api_key_env`, `auth`, `request_extra`, `extra_headers` and `service_tier` belong to the
-`provider` in the same file; a session started with another `--provider` does not take them.
+`model`, `api_base`, `api_key_env`, `auth`, `request_extra`, `extra_headers`, `verify_tls` and `service_tier` belong
+to the `provider` in the same file; a session started with another `--provider` does not take them.
 
 ### Models settings (web and desktop)
 
@@ -332,6 +333,37 @@ A key is looked up by the name in `api_key_env`: first in the environment, then 
 `freehand login openai`, `freehand login anthropic` or `freehand login --key-env NAME`. A saved key sits in
 `auth.json`, which only your account can read; a key in the environment is passed on to every command the model
 runs (unless `shell_environment_policy` leaves it out). `freehand status` shows which credentials are there without showing them.
+
+#### Self-signed certificates (`verify_tls`)
+
+A self-hosted service in your own network may answer HTTPS with a certificate it signed itself. Freehand then
+refuses the connection (`CERTIFICATE_VERIFY_FAILED`), as a browser would. Add the service's certificate to your
+system's trusted ones when you can: that keeps the connection verified. When you cannot, turn verification off for
+that connection in `~/.freehand/config.json`:
+
+```json
+{
+  "provider": "openai-chat",
+  "api_base": "https://my-server.lan/v1",
+  "auth": "api_key",
+  "api_key_env": "MY_SERVER_KEY",
+  "model": "my-model",
+  "verify_tls": false
+}
+```
+
+It applies to that connection's model requests and model list, over every transport (HTTP, WebSocket and the
+Anthropic SDK), for new and existing sessions alike. In **Settings → Models** it is the **Verify TLS certificate**
+switch of a connection.
+
+The setting is read from this file alone, for the connection whose address is the one being called. A copy in a
+session's `config.json` decides nothing (the model can edit that file), and neither does `--api-base`: an address
+other than the connection's is verified as usual. A gateway keeps verifying. Nothing else is affected: the ChatGPT
+and GitHub Copilot sign-ins, Google's, the model catalog and MCP servers always verify.
+
+**Turn it off only for a service you trust to be the one it claims to be.** Without the check, anyone between your
+computer and the service can read what is sent, including the API key, and answer in its place. The same applies
+to plain `http://`, which sends everything unencrypted; prefer a trusted certificate over either.
 
 #### Additional model request headers
 

@@ -2152,6 +2152,14 @@
         "优先读取环境变量，其次读取已保存的凭据。自定义服务请使用独立变量名，避免误用其他服务的密钥。"),
         "CUSTOM_API_KEY"),
       ];
+      // Off only for a service of one's own with a self-signed certificate: an unverified connection can be read
+      // and answered by anyone between this computer and the service.
+      let verifyTls = values.verify_tls !== false;
+      connection.push(card(tr("Verify TLS certificate", "验证 TLS 证书"), tr(
+        "Check the service's certificate. Turn off only for a self-hosted service with a self-signed certificate: "
+          + "the connection can then be read, and answered, by anyone in between.",
+        "校验服务的证书。仅在连接使用自签名证书的自托管服务时关闭：此时连接可能被中间人读取或伪造。"),
+      toggle(verifyTls, (on) => { verifyTls = on; }, tr("Verify TLS certificate", "验证 TLS 证书"))));
       const keyState = { environment: tr("From the environment variable", "来自环境变量"),
         saved: tr("Saved on this computer. Paste a new one to replace it.", "已保存在本机。粘贴新密钥即可替换。") };
       const keyCard = profile
@@ -2304,7 +2312,7 @@
       modelOptions.append(addOverride);
       for (const [id, config] of Object.entries(values.model_options || {})) addModel(id, config);
       const connectionState = () => JSON.stringify([provider.value, authentication.value, fields.api_base.value,
-        fields.api_key_env.value, fields.gateway.value, key.value, removeKey]);
+        fields.api_key_env.value, fields.gateway.value, key.value, removeKey, verifyTls]);
       let savedConnection = connectionState(), saving = false;
       const choices = select([["", tr("Choose a model…", "选择模型…")]], "", (picked) => {
         if (picked) {
@@ -2359,6 +2367,8 @@
           "The selected model changed. Review its limits and save again.", "所选模型已更改，请确认限额后重新保存。"));
         const next = { provider: provider.value, auth: authentication.value };
         if (!modelOnly) next.unbounded_connection_retries = network;
+        // true is the default and is written only to turn verification back on for a connection that had it off.
+        if (!verifyTls || values.verify_tls === false) next.verify_tls = verifyTls;
         const overrides = Object.create(null);
         for (const entry of modelRows.filter((r) => r.box.isConnected)) {
           const id = entry.id.value.trim();
