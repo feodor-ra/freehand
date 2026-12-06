@@ -264,8 +264,11 @@ def mutate(request: dict) -> dict:
                 config["api_key_env"] = f"FREEHAND_CONNECTION_{cid.upper()}_API_KEY"
             previous = profiles.get(cid)
             changed = previous is None or identity(previous["config"]) != identity(config)
-            if not changed and "extra_headers" in previous["config"]:
-                config.setdefault("extra_headers", previous["config"]["extra_headers"])
+            if not changed:
+                # A rename or model save keeps what the connection had; a saved form carries none of it.
+                for setting in ("extra_headers", "verify_tls"):
+                    if setting in previous["config"]:
+                        config.setdefault(setting, previous["config"][setting])
             check_required = changed or bool(key) or request.get("remove_key", False)
             if key or request.get("remove_key"):
                 env = (config.get("gateway") or {}).get("api_key_env") or config.get("api_key_env")

@@ -3101,11 +3101,17 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
         if not key:
             raise connections.DiscoveryGuidance("No Anthropic API key: `freehand login anthropic` saves one "
                                                 f"(or set ${cfg.get('api_key_env')}).")
-        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5)]
-    if provider == providers.CHAT and (extra := providers.model_extra_headers(cfg)):
-        return [m["slug"] for m in auth.list_models(key, cfg["api_base"], extra_headers=extra)]
+        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5, cfg=cfg)]
+    # Extra headers and an unverified service go along only when there are any: the call is otherwise as it was.
+    extra = providers.model_extra_headers(cfg) if provider == providers.CHAT else {}
+    context = providers.tls_context(cfg)
+    options: dict[str, Any] = {}
+    if extra:
+        options["extra_headers"] = extra
+    if context is not None:
+        options["ssl_context"] = context
     can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"
-    return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []
+    return [m["slug"] for m in auth.list_models(key, cfg["api_base"], **options)] if can_list else []
 
 
 def discard(d: Path) -> None:

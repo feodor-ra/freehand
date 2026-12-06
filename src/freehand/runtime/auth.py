@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import threading
 import time
 import urllib.error
@@ -116,13 +117,18 @@ def post_form(url: str, fields: dict[str, str], timeout: float = 60) -> dict[str
 
 
 def get_json(url: str, token: str | None = None, timeout: float = 60, *,
-             extra_headers: dict[str, str] | None = None) -> Any:
+             extra_headers: dict[str, str] | None = None, ssl_context: ssl.SSLContext | None = None) -> Any:
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
     add_model_headers(request, extra_headers or {})
-    with urllib.request.urlopen(request, timeout=timeout) as resp:
+    if ssl_context is None:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    # The context of a connection with `verify_tls: false`, which verifies nothing.
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_context))
+    with opener.open(request, timeout=timeout) as resp:
         return json.loads(resp.read())
 
 
@@ -472,10 +478,16 @@ def logout(store: Store) -> bool:
 
 
 def list_models(token: str, api_base: str = RESOURCE, timeout: float = 5, *,
-                extra_headers: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                extra_headers: dict[str, str] | None = None,
+                ssl_context: ssl.SSLContext | None = None) -> list[dict[str, Any]]:
     """Models this credential may use, in the server's order. Plan sign-in returns {"models": [...]} with slug,
-    display_name and visibility (show only "list"); an API key returns the standard {"data": [{"id": ...}]}."""
-    options = {"extra_headers": extra_headers} if extra_headers else {}
+    display_name and visibility (show only "list"); an API key returns the standard {"data": [{"id": ...}]}.
+    *ssl_context*: the one of a connection with `verify_tls: false`; None verifies the service as usual."""
+    options: dict[str, Any] = {}
+    if extra_headers:
+        options["extra_headers"] = extra_headers
+    if ssl_context is not None:
+        options["ssl_context"] = ssl_context
     data = get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout, **options)
     if isinstance(data.get("models"), list):
         return [{"slug": m.get("slug"), "name": m.get("display_name") or m.get("slug")}

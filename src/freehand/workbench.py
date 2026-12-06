@@ -212,7 +212,7 @@ def save_scripts(project: str, items: Any) -> list[dict]:
 ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_effort", "gateway",
             "request_extra", "bash_timeout_s", "retry_budget_s", "shell_environment_policy", "request_max_retries",
             "stream_max_retries", "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction",
-            "context_window", "max_output_tokens", "model_options", "service_tier"}
+            "context_window", "max_output_tokens", "model_options", "service_tier", "verify_tls"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -266,7 +266,7 @@ def validate_advanced(values: dict) -> None:
             require(type(value) is int and 0 <= value <= 100, f"{key} must be 0–100 retries.")
         elif key == "stream_idle_timeout_ms":
             require(type(value) is int and 1 <= value <= 86400000, f"{key} must be 1–86400000 milliseconds.")
-        elif key == "unbounded_connection_retries":
+        elif key in ("unbounded_connection_retries", "verify_tls"):
             require(type(value) is bool, f"{key} must be true or false.")
         else:
             require(isinstance(value, str) and len(value) <= 1000, f"Invalid {key}.")
@@ -547,14 +547,20 @@ class Workbench:
             from freehand import connections
             with session._settings_lock():
                 settings = session.read_settings()
-                target = connections.identity(settings) if settings.get("extra_headers") else None
+                # extra_headers carry credentials and verify_tls false turns verification off: neither may follow
+                # the connection to another service when its address or key variable is changed here.
+                carried = [k for k in ("extra_headers", "verify_tls") if settings.get(k) is not None]
+                if settings.get("verify_tls") is True:          # verification on is safe wherever it goes
+                    carried.remove("verify_tls")
+                target = connections.identity(settings) if carried else None
                 for key, value in values.items():
                     if value is None:
                         settings.pop(key, None)
                     else:
                         settings[key] = value
                 if target is not None and target != connections.identity(settings):
-                    settings.pop("extra_headers", None)
+                    for key in carried:
+                        settings.pop(key, None)
                 session.sync_connection(settings)
                 session.write_settings(settings)
             return {"ok": True}

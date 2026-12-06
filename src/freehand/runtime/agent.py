@@ -267,6 +267,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stream_idle_timeout_ms": "milliseconds without response data before reconnecting (default 300000)",
         "accounts": "gateway prefix -> one account behind it, e.g. {\"gw-\": \"team-a\"}: gw-gpt-6-astra is "
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",
+        "verify_tls": "false: do not check the model service's certificate (a self-hosted service with a "
+                      "self-signed one). Read from the person's own config.json for the connection at api_base; "
+                      "a copy in a session's config decides nothing. Absent or true: verify",
     },
 }
 

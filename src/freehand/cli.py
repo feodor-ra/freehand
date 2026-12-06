@@ -393,15 +393,20 @@ def cmd_models(args: argparse.Namespace) -> int:
             if not key and base.rstrip("/") == prov.api_base.rstrip("/"):
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
+            connection = {"provider": name, "api_base": base, "api_key_env": env, "gateway": gw,
+                          "connection_id": settings.get("active_connection")}
             if name == providers.ANTHROPIC:
+                options = {"cfg": connection} if not providers.verify_tls(connection) else {}
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
-                          for m in session.refresh_models(key, base, name, timeout=5)]
-            elif name == providers.CHAT and (extra := providers.model_extra_headers({
-                    "provider": name, "api_base": base, "api_key_env": env, "gateway": gw,
-                    "connection_id": settings.get("active_connection")})):
-                models = auth.list_models(key, base, extra_headers=extra)
+                          for m in session.refresh_models(key, base, name, timeout=5, **options)]
             else:
-                models = auth.list_models(key, base)
+                # Extra headers and an unverified service go along only when there are any.
+                options: dict[str, Any] = {}
+                if name == providers.CHAT and (extra := providers.model_extra_headers(connection)):
+                    options["extra_headers"] = extra
+                if (context := providers.tls_context(connection)) is not None:
+                    options["ssl_context"] = context
+                models = auth.list_models(key, base, **options)
     except Exception as exc:  # noqa: BLE001  (a sign-in problem, the network, a service without a model list)
         _, message = connections.discovery_error(exc)
         print(message, file=sys.stderr)
@@ -489,7 +494,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 listed = result["models"]
             else:
                 extra_headers = providers.model_extra_headers(cfg)
-                listed = sess.refresh_models(key or "", base, prov_name, extra_headers=extra_headers)
+                listed = sess.refresh_models(key or "", base, prov_name, extra_headers=extra_headers, cfg=cfg)
             slugs = [str(m.get("slug")) for m in listed if m.get("slug")]
             report(bool(slugs), f"{len(slugs)} models listed (sample: {', '.join(slugs[:6]) or 'none'})")
         except Exception as exc:  # noqa: BLE001
