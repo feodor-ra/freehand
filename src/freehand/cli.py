@@ -396,6 +396,10 @@ def cmd_models(args: argparse.Namespace) -> int:
             if name == providers.ANTHROPIC:
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
                           for m in session.refresh_models(key, base, name, timeout=5)]
+            elif name == providers.CHAT and (extra := providers.model_extra_headers({
+                    "provider": name, "api_base": base, "api_key_env": env, "gateway": gw,
+                    "connection_id": settings.get("active_connection")})):
+                models = auth.list_models(key, base, extra_headers=extra)
             else:
                 models = auth.list_models(key, base)
     except Exception as exc:  # noqa: BLE001  (a sign-in problem, the network, a service without a model list)
@@ -484,7 +488,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                 copilot.remember(result["status"])
                 listed = result["models"]
             else:
-                listed = sess.refresh_models(key or "", base, prov_name)
+                extra_headers = providers.model_extra_headers(cfg)
+                listed = sess.refresh_models(key or "", base, prov_name, extra_headers=extra_headers)
             slugs = [str(m.get("slug")) for m in listed if m.get("slug")]
             report(bool(slugs), f"{len(slugs)} models listed (sample: {', '.join(slugs[:6]) or 'none'})")
         except Exception as exc:  # noqa: BLE001

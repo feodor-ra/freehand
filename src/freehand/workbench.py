@@ -258,7 +258,7 @@ def validate_advanced(values: dict) -> None:
                 require(isinstance(model, str) and 0 < len(model) <= 1000 and isinstance(options, dict)
                         and set(options) <= allowed, "Invalid model options.")
                 validate_advanced(options)
-        elif key in ("request_extra", "shell_environment_policy"):
+        elif key in ("request_extra", "extra_headers", "shell_environment_policy"):
             require(isinstance(value, dict), f"{key} must be a JSON object.")
         elif key in ("bash_timeout_s", "retry_budget_s"):
             require(type(value) in (int, float) and 1 <= value <= 86400, f"{key} must be 1–86400 seconds.")
@@ -544,13 +544,17 @@ class Workbench:
             require(isinstance(values, dict) and not (set(values) - ADVANCED), "Unknown advanced setting.")
             require(len(json.dumps(values)) <= 100_000, "Settings are too large.")
             validate_advanced(values)
+            from freehand import connections
             with session._settings_lock():
                 settings = session.read_settings()
+                target = connections.identity(settings) if settings.get("extra_headers") else None
                 for key, value in values.items():
                     if value is None:
                         settings.pop(key, None)
                     else:
                         settings[key] = value
+                if target is not None and target != connections.identity(settings):
+                    settings.pop("extra_headers", None)
                 session.sync_connection(settings)
                 session.write_settings(settings)
             return {"ok": True}

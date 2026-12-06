@@ -263,8 +263,10 @@ def mutate(request: dict) -> dict:
                     and config["provider"] != providers.COPILOT and config.get("auth") != "google"):
                 config["api_key_env"] = f"FREEHAND_CONNECTION_{cid.upper()}_API_KEY"
             previous = profiles.get(cid)
-            check_required = (previous is None or identity(previous["config"]) != identity(config)
-                              or bool(key) or request.get("remove_key", False))
+            changed = previous is None or identity(previous["config"]) != identity(config)
+            if not changed and "extra_headers" in previous["config"]:
+                config.setdefault("extra_headers", previous["config"]["extra_headers"])
+            check_required = changed or bool(key) or request.get("remove_key", False)
             if key or request.get("remove_key"):
                 env = (config.get("gateway") or {}).get("api_key_env") or config.get("api_key_env")
                 env = env or providers.get(config["provider"]).api_key_env
@@ -355,7 +357,7 @@ class DiscoveryGuidance(LookupError):
 
 
 def discovery_error(exc: Exception) -> tuple[str, str]:
-    if isinstance(exc, DiscoveryGuidance):
+    if isinstance(exc, (DiscoveryGuidance, auth.HeaderConfigError)):
         return "credentials", str(exc)
     # Only known categories and numeric status codes leave the server: third-party text can contain credentials.
     status = exc.code if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "status_code", None)

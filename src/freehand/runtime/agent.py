@@ -1447,7 +1447,7 @@ class Agent:
             summary = "\n\n".join(parts)
         except Cancelled:
             raise
-        except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
+        except (ModelError, _auth.NeedLogin, _auth.HeaderConfigError, ValueError, OSError) as exc:
             # Keep the error out of model context; the person's original history remains authoritative.
             error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
             self.compaction_event("compaction_failed", error=error)
@@ -1772,7 +1772,7 @@ class Agent:
                     return "context_full", (f"the context no longer fits the model's window{window} tokens "
                                             f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
                 return "error", self.failure_text(exc)
-            except _auth.NeedLogin as exc:
+            except (_auth.NeedLogin, _auth.HeaderConfigError) as exc:
                 return "error", f"{exc}"
             self.edited_pending = False      # the API accepted what we sent
             if resp.get("_steered"):

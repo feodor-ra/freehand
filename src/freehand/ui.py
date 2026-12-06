@@ -3102,6 +3102,8 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
             raise connections.DiscoveryGuidance("No Anthropic API key: `freehand login anthropic` saves one "
                                                 f"(or set ${cfg.get('api_key_env')}).")
         return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5)]
+    if provider == providers.CHAT and (extra := providers.model_extra_headers(cfg)):
+        return [m["slug"] for m in auth.list_models(key, cfg["api_base"], extra_headers=extra)]
     can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"
     return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []
 

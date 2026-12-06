@@ -50,6 +50,28 @@ COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
+def model_extra_headers(cfg: dict[str, Any]) -> dict[str, str]:
+    """The extra_headers of the person's own connection with this address and key variable. Only that connection
+    is trusted with them: a session's config, which the model can edit, and --api-base are not."""
+    if cfg.get("provider") != CHAT or cfg.get("gateway") or not cfg.get("api_base"):
+        return {}
+    try:
+        settings = json.loads((_auth.home() / "config.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001  (a task container without a home directory has no settings to read)
+        return {}
+    if not isinstance(settings, dict):
+        return {}
+    cid = cfg.get("connection_id") or "current"
+    if cid != (settings.get("active_connection") or "current"):
+        profiles = settings.get("connections")
+        profile = profiles.get(cid) if isinstance(profiles, dict) else None
+        settings = profile.get("config") if isinstance(profile, dict) else {}
+    if (str(settings.get("api_base") or "").rstrip("/") != str(cfg["api_base"]).rstrip("/")
+            or (settings.get("api_key_env") or Chat.api_key_env) != (cfg.get("api_key_env") or Chat.api_key_env)):
+        return {}
+    return _auth.Store().model_headers(settings.get("extra_headers") or {})
+
+
 class StreamFailure(Exception):
     """The stream reported a failure (`response.failed` or an `error` event) after the HTTP 200."""
 
@@ -610,11 +632,13 @@ def _hook_httpx_sockets(client: Any, tracker: _SocketTracker) -> None:
         backend.connect_tcp = connect_tcp
 
 
-def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any) -> dict[str, Any]:
+def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any, *,
+          extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
     """POST a JSON body; read a stream when one was asked for (the ChatGPT route sends no Content-Type), else JSON."""
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
     if not req.has_header("User-agent"):
         req.add_header("User-Agent", agent.user_agent)
+    _auth.add_model_headers(req, extra_headers or {})
     try:
         with _SocketTracker(agent) as tracker:
             with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:
@@ -955,16 +979,17 @@ class Chat:
         if "openrouter.ai" in (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower():
             headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
+        extra = model_extra_headers(agent.cfg)
         body = self.body(agent)
         agent.sending(body, "messages")
         try:
-            out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
+            out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent), extra_headers=extra)
         except HTTPStatusError as exc:
             if exc.status == 400 and "stream_options" in exc.body and body.get("stream_options"):
                 agent._no_stream_options = True
                 body = self.body(agent)
                 agent.sending(body, "messages")
-                out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
+                out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent), extra_headers=extra)
             else:
                 raise
         if isinstance(out, dict) and "output" in out and "usage" in out:   # assembled by read_stream

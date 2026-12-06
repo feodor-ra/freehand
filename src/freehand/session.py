@@ -50,7 +50,7 @@ USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env",
                  "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
-                     "max_output_tokens", "model_options", "service_tier")
+                     "max_output_tokens", "model_options", "service_tier", "extra_headers")
 PROJECT_FILES = ("AGENTS.md", "CLAUDE.md")     # per directory, the first that exists
 # Context windows reported by GET /v1/models on the ChatGPT plan, 2026-10-11; the cache in models.json is preferred.
 # Built-in service presets for `freehand login <service>` (label, provider, api_key_env, api_base, default_model).
@@ -425,7 +425,7 @@ def models_cache() -> dict[str, Any]:
 
 
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
-                   timeout: float = 60) -> list[dict[str, Any]]:
+                   timeout: float = 60, *, extra_headers: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
     if provider == providers.ANTHROPIC:
         with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout) as client:
@@ -433,7 +433,8 @@ def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSE
             models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,
                        "visibility": "list"} for m in client.models.list(limit=1000).data]
     else:
-        data = auth.get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout)
+        options = {"extra_headers": extra_headers} if extra_headers else {}
+        data = auth.get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout, **options)
         models = data.get("models") or [
             {"slug": m.get("id"), "display_name": m.get("name") or m.get("display_name"),
              "context_window": (m.get("context_window") or m.get("context_length") or m.get("max_model_len")

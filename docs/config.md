@@ -5,7 +5,7 @@ Freehand keeps everything under `~/.freehand/` (or `$FREEHAND_HOME`).
 | Path | Contents |
 |---|---|
 | `config.json` | your settings: the defaults of new sessions, and how the interface looks |
-| `auth.json` | credentials (mode 0600): the ChatGPT sign-in and API keys saved with `freehand login` |
+| `auth.json` | credentials (mode 0600): the ChatGPT sign-in, saved API keys and optional header credentials |
 | `AGENTS.md` | your own instructions, given to the model at the start of every session |
 | `skills/` | your skills (see [Skills](usage.md#skills)) |
 | `sessions/` | one directory per session |
@@ -33,6 +33,7 @@ replaced by defaults and never written over.
 | `api_key_env` | a variable name | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` | which key signs requests (see below) |
 | `auth` | `auto`, `chatgpt`, `api_key`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key |
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
+| `extra_headers` | `{"<header>": "<name>"}` (see below) | none | `openai-chat` only: extra headers for every request |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `bash_timeout_s` | seconds | `120` | how long a command runs when the model does not say |
 | `request_max_retries` | 0–100 | `4` | retries for HTTP 5xx and failed request connections |
@@ -43,8 +44,8 @@ replaced by defaults and never written over.
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
 | `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add`: see [MCP servers](usage.md#mcp-servers) |
 
-`model`, `api_base`, `api_key_env`, `auth`, `request_extra` and `service_tier` belong to the `provider` in the same
-file; a session started with another `--provider` does not take them.
+`model`, `api_base`, `api_key_env`, `auth`, `request_extra`, `extra_headers` and `service_tier` belong to the
+`provider` in the same file; a session started with another `--provider` does not take them.
 
 ### Models settings (web and desktop)
 
@@ -331,6 +332,36 @@ A key is looked up by the name in `api_key_env`: first in the environment, then 
 `freehand login openai`, `freehand login anthropic` or `freehand login --key-env NAME`. A saved key sits in
 `auth.json`, which only your account can read; a key in the environment is passed on to every command the model
 runs (unless `shell_environment_policy` leaves it out). `freehand status` shows which credentials are there without showing them.
+
+#### Additional model request headers
+
+Some OpenAI-compatible services want another header next to the API key. In `config.json`, give the connection's
+`extra_headers` a credential name for each header, as `api_key_env` does for the key. The top level of the file
+describes the active connection; a saved connection that is not active keeps them in its own `config` object:
+
+```json
+{
+  "provider": "openai-chat",
+  "api_base": "https://example.invalid/v1",
+  "auth": "api_key",
+  "api_key_env": "EXAMPLE_API_KEY",
+  "model": "example-model",
+  "extra_headers": {"X-Extra-Key": "EXAMPLE_EXTRA_KEY"}
+}
+```
+
+`EXAMPLE_EXTRA_KEY` is read from the environment when a request is made. When the variable is not set, Freehand
+looks under the same name in the `extra_headers` object of `auth.json`, where a value may cite other variables:
+
+```json
+{"extra_headers": {"EXAMPLE_EXTRA_KEY": "${EXAMPLE_SECRET}"}}
+```
+
+As with an API key, keep `auth.json` private (mode `0600`). The values are not copied into session configuration.
+They go only to this connection's Chat Completions and `/models` requests, and never to a request that was
+redirected. `Authorization` and the headers Freehand sends itself cannot be replaced, and a missing or malformed
+value stops the request with an error. Gateway mode, the other providers and MCP servers are not affected. A
+variable in the environment is passed on to commands the model runs, unless `shell_environment_policy` leaves it out.
 
 ### Commands, trust and hooks
 

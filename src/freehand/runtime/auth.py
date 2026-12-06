@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -52,6 +53,25 @@ class AuthError(Exception):
 
 class NeedLogin(AuthError):
     """No usable credentials: the user has to run `freehand login`."""
+
+
+class HeaderConfigError(AuthError):
+    """The extra_headers setting cannot be used; found before any request was sent."""
+
+
+_HEADER_NAME = re.compile(r"[A-Za-z0-9-]+")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# On the wire an extra header of one of these names would replace the one Freehand or http.client sends.
+_RESERVED_HEADERS = {"authorization", "host", "accept", "accept-encoding", "user-agent", "content-type",
+                     "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
+                     "expect", "x-session-id"}
+
+
+def add_model_headers(request: urllib.request.Request, headers: dict[str, str]) -> None:
+    """Add the headers `Store.model_headers` accepted, as ones urllib does not repeat on a redirect."""
+    for name, value in headers.items():
+        request.add_unredirected_header(name, value)
 
 
 def home() -> Path:
@@ -95,11 +115,14 @@ def post_form(url: str, fields: dict[str, str], timeout: float = 60) -> dict[str
     return json.loads(raw) if raw.strip() else {}
 
 
-def get_json(url: str, token: str | None = None, timeout: float = 60) -> Any:
+def get_json(url: str, token: str | None = None, timeout: float = 60, *,
+             extra_headers: dict[str, str] | None = None) -> Any:
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+    request = urllib.request.Request(url, headers=headers)
+    add_model_headers(request, extra_headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
         return json.loads(resp.read())
 
 
@@ -163,6 +186,39 @@ class Store:
         except (OSError, ValueError):
             return {}
         return {k: v for k, v in keys.items() if isinstance(v, str) and v} if isinstance(keys, dict) else {}
+
+    def extra_headers(self) -> dict[str, Any]:
+        """Values saved for the names an extra_headers setting cites, like api_keys()."""
+        try:
+            saved = self.load().get("extra_headers")
+        except (OSError, ValueError, AttributeError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def model_headers(self, bindings: Any) -> dict[str, str]:
+        """Values for config.json's extra_headers ({header name: credential name}). Like api_key_env, the name is
+        looked up in the environment first, then under the same name in auth.json's extra_headers, where ${NAME}
+        cites another variable."""
+        if not isinstance(bindings, dict):
+            raise HeaderConfigError("extra_headers must map header names to credential names.")
+        resolved: dict[str, str] = {}
+        saved: dict[str, Any] | None = None
+        for name, credential in bindings.items():
+            if (not isinstance(name, str) or not _HEADER_NAME.fullmatch(name) or name.lower() in _RESERVED_HEADERS
+                    or name.lower() in {n.lower() for n in resolved}):
+                raise HeaderConfigError("extra_headers has an invalid, reserved or repeated header name.")
+            if not isinstance(credential, str) or not _ENV_NAME.fullmatch(credential):
+                raise HeaderConfigError("extra_headers values must be credential names.")
+            value = os.environ.get(credential) or None     # as with a key: an empty variable falls back to saved
+            if value is None:
+                saved = self.extra_headers() if saved is None else saved
+                stored = saved.get(credential)
+                value = _ENV_REF.sub(lambda m: os.environ.get(m[1], ""), stored) if isinstance(stored, str) else None
+            if (not isinstance(value, str) or not value or value != value.strip() or not value.isascii()
+                    or not value.isprintable()):
+                raise HeaderConfigError(f"extra_headers: no usable value for {name} (credential {credential}).")
+            resolved[name] = value
+        return resolved
 
     def set_api_key(self, name: str, value: str | None) -> bool:
         """Save a key under *name*, or remove it with None. Returns whether anything changed."""
@@ -415,10 +471,12 @@ def logout(store: Store) -> bool:
     return revoked
 
 
-def list_models(token: str, api_base: str = RESOURCE, timeout: float = 5) -> list[dict[str, Any]]:
+def list_models(token: str, api_base: str = RESOURCE, timeout: float = 5, *,
+                extra_headers: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Models this credential may use, in the server's order. Plan sign-in returns {"models": [...]} with slug,
     display_name and visibility (show only "list"); an API key returns the standard {"data": [{"id": ...}]}."""
-    data = get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout)
+    options = {"extra_headers": extra_headers} if extra_headers else {}
+    data = get_json(f"{api_base.rstrip('/')}/models", token, timeout=timeout, **options)
     if isinstance(data.get("models"), list):
         return [{"slug": m.get("slug"), "name": m.get("display_name") or m.get("slug")}
                 for m in data["models"] if m.get("visibility", "list") == "list" and m.get("slug")]
