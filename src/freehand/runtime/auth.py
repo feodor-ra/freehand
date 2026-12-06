@@ -63,10 +63,11 @@ class HeaderConfigError(AuthError):
 _HEADER_NAME = re.compile(r"[A-Za-z0-9-]+")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-# On the wire an extra header of one of these names would replace the one Freehand or http.client sends.
+# On the wire an extra header of one of these names would replace the one Freehand, http.client or the Anthropic
+# SDK sends: the last three are how a credential itself travels.
 _RESERVED_HEADERS = {"authorization", "host", "accept", "accept-encoding", "user-agent", "content-type",
                      "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
-                     "expect", "x-session-id"}
+                     "expect", "x-session-id", "x-api-key", "anthropic-api-key", "anthropic-auth-token"}
 
 
 def add_model_headers(request: urllib.request.Request, headers: dict[str, str]) -> None:

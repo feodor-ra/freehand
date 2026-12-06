@@ -1741,13 +1741,25 @@
           fieldsOf.api_base.setAttribute("aria-label", tr("Address", "地址"));
           rows.push(card(tr("Address", "地址"), tr("The service's API address, usually ending in /v1.",
             "服务的 API 地址，通常以 /v1 结尾。"), fieldsOf.api_base));
+          // seg() is a row of buttons with no change event of its own: what follows the choice lives in its callback.
+          const signs = seg([["api_key", tr("API key", "API 密钥")], ["bearer", tr("Bearer token", "Bearer 令牌")]],
+            "api_key", (v) => {
+              config.auth = v;
+              signs.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === v));
+            });
+          signs.querySelectorAll("button").forEach((b, i) => { b.dataset.value = ["api_key", "bearer"][i]; });
+          const signCard = card(tr("Authentication", "认证方式"), tr("Bearer token: the service checks a token of "
+            + "its own, sent as `Authorization: Bearer`.",
+            "Bearer 令牌：服务校验自有令牌，以 `Authorization: Bearer` 发送。"), signs);
+          signCard.hidden = config.provider !== "anthropic";
           const speaks = seg([["openai-chat", tr("OpenAI compatible", "OpenAI 兼容")], ["anthropic", "Anthropic"]],
             config.provider, (v) => {
               config.provider = v;
+              signCard.hidden = v !== "anthropic";      // an Anthropic endpoint takes a key or a bearer token
               speaks.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === v));
             });
           speaks.querySelectorAll("button").forEach((b, i) => { b.dataset.value = ["openai-chat", "anthropic"][i]; });
-          rows.push(card(tr("Speaks", "接口类型"), "", speaks));
+          rows.push(card(tr("Speaks", "接口类型"), "", speaks), signCard);
         } else if (config.auth === "none") {
           fieldsOf.api_base = textBox(config.api_base || "", "url", "http://localhost…");
           fieldsOf.api_base.setAttribute("aria-label", tr("Address", "地址"));
@@ -1815,7 +1827,8 @@
           }
           if (preset.id === "custom" && !config.api_base) throw new Error(tr("Enter the service's address.",
             "请填写服务地址。"));
-          if (preset.id === "custom") config.auth = key.value.trim() ? "api_key" : "none";
+          const speaksAnthropic = config.provider === "anthropic";
+          if (preset.id === "custom" && !speaksAnthropic) config.auth = key.value.trim() ? "api_key" : "none";
           // a connection to this service that never worked (a new install's own) is finished, not doubled
           const unfinished = preset.id !== "custom" && data.items.find((p) => serviceOf(p)?.id === preset.id
             && !p.credential?.ready);
@@ -2068,10 +2081,13 @@
         anthropic: "Anthropic Messages", copilot: "GitHub Copilot (official SDK)" };
       const provider = select(data.providers.map((p) => [p, protocols[p] || p]), values.provider || "openai-responses");
       provider.setAttribute("aria-label", "Protocol");
-      const authentication = select([["auto", tr("Automatic", "自动")], ["api_key", tr("API key", "API 密钥")],
+      const AUTH_CHOICES = [["auto", tr("Automatic", "自动")], ["api_key", tr("API key", "API 密钥")],
         ["chatgpt", tr("ChatGPT sign-in", "ChatGPT 登录")], ["google", tr("Google Cloud sign-in", "Google Cloud 登录")],
-        ["none", tr("No authentication", "无需认证")]],
-      values.auth || "auto");
+        ["bearer", tr("Bearer token", "Bearer 令牌")], ["none", tr("No authentication", "无需认证")]];
+      // A saved value this version does not know stays selectable rather than silently becoming another one.
+      const authChoices = (value) => (AUTH_CHOICES.some(([key]) => key === value)
+        ? AUTH_CHOICES : [...AUTH_CHOICES, [value, value]]);
+      const authentication = select(authChoices(values.auth), values.auth || "auto");
       authentication.setAttribute("aria-label", "Authentication");
       const fields = {};
       const numbers = new Set(["bash_timeout_s", "retry_budget_s", "request_max_retries", "stream_max_retries",
@@ -2102,6 +2118,14 @@
       const showSignIn = () => { signInHint.hidden = authentication.value !== "chatgpt"; };
       authentication.addEventListener("change", showSignIn);
       showSignIn();
+      // Bearer tokens are for Anthropic Messages; elsewhere the option would only be refused on saving.
+      const offerAuth = () => {
+        const anthropic = provider.value === "anthropic";
+        for (const opt of authentication.options) opt.hidden = opt.value === "bearer" && !anthropic;
+        if (authentication.value === "bearer" && !anthropic) authentication.value = "api_key";
+      };
+      provider.addEventListener("change", offerAuth);
+      offerAuth();
       const model = entry("model", profile ? tr("Model", "模型") : tr("Default model", "默认模型"),
         profile ? tr("Any model ID the service offers; empty uses its default.",
           "服务支持的任意模型 ID；留空使用服务默认值。")
@@ -2145,8 +2169,10 @@
         entry("api_base", tr("Endpoint", "接口地址"), tr("Empty: the service's own. OpenAI APIs usually include /v1.",
           "留空使用服务默认地址。OpenAI 兼容接口通常需要包含 /v1。"), "https://…"),
         card(tr("Authentication", "认证方式"), tr("Automatic prefers ChatGPT on OpenAI's own endpoint. "
-          + "Use API key for compatible services, or no authentication for a local server.",
-        "自动模式在 OpenAI 官方接口优先使用 ChatGPT 登录；兼容服务选择 API 密钥，本地服务可选择无需认证。"), authentication),
+          + "Use API key for compatible services, bearer token for an Anthropic Messages proxy that checks a token "
+          + "of its own, or no authentication for a local server.",
+        "自动模式在 OpenAI 官方接口优先使用 ChatGPT 登录；兼容服务选择 API 密钥；"
+          + "校验自有令牌的 Anthropic Messages 代理选 Bearer 令牌；本地服务可选择无需认证。"), authentication),
         entry("api_key_env", tr("Key variable", "密钥变量"), tr("Environment first, then saved credentials. "
           + "Use a separate variable for a custom service to avoid reusing another service's key.",
         "优先读取环境变量，其次读取已保存的凭据。自定义服务请使用独立变量名，避免误用其他服务的密钥。"),

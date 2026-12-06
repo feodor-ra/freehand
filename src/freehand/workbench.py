@@ -242,7 +242,10 @@ def validate_advanced(values: dict) -> None:
             from freehand.runtime import providers
             require(value in providers.PROVIDERS, "Unknown provider.")
         elif key == "auth":
-            require(value in ("auto", "chatgpt", "api_key", "google", "none"), "Unknown authentication method.")
+            require(value in ("auto", "chatgpt", "api_key", "google", "bearer", "none"),
+                    "Unknown authentication method.")
+            require(value != "bearer" or values.get("provider") == "anthropic",
+                    "Bearer token is for the Anthropic provider; the others send an API key.")
         elif key == "api_key_env":
             require(isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value),
                     "Choose the environment variable containing the API key.")

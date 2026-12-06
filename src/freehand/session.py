@@ -399,12 +399,15 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
         return auth.google_problem()
     if mode == "none" or name == providers.CHAT:
         return None
-    if str(cfg.get("api_base") or prov.api_base).rstrip("/") != prov.api_base.rstrip("/"):
+    bearer = name == providers.ANTHROPIC and mode == "bearer"
+    if not bearer and str(cfg.get("api_base") or prov.api_base).rstrip("/") != prov.api_base.rstrip("/"):
         return None
     if name == providers.RESPONSES and mode in ("auto", "chatgpt") and auth.Store().has_login():
         return None                         # (only OpenAI's own address gets the sign-in: agent.plan_signs)
-    if mode in ("auto", "api_key") and providers.api_key(env):
+    if mode in ("auto", "api_key", "bearer") and providers.api_key(env):
         return None
+    if bearer:
+        return f"No bearer token. Set {env} to the token the service expects after \"Bearer\"."
     if name == providers.ANTHROPIC:
         return (f"No Anthropic API key. Save one with `freehand login anthropic`, or set {env}.\n"
                 "(Claude subscriptions cannot be used; Claude models need an API key.)")
@@ -432,6 +435,11 @@ def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSE
     verify = providers.tls_context(cfg) if cfg is not None else None
     if provider == providers.ANTHROPIC:
         options: dict[str, Any] = {"verify": verify} if verify is not None else {}
+        # Signed as a call is: with the connection's bearer token and extra headers, when it has them.
+        if cfg and cfg.get("auth") == "bearer":
+            options["bearer"] = True
+        if cfg and (extra := providers.model_extra_headers(cfg)):
+            options["extra_headers"] = extra
         with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout, **options) as client:
             # One page is enough for discovery; iterating the SDK pager can issue unbounded requests.
             models = [{"slug": m.id, "display_name": m.display_name, "context_window": m.max_input_tokens,

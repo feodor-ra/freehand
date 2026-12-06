@@ -263,6 +263,9 @@ def plan_text(agent: Agent) -> str:
     via = f" via {urlparse_host(base)}" if base and own and base != own else ""
     if provider == "anthropic":
         key = key_text(env)
+        if agent.cfg.get("auth") == "bearer":
+            short = "Anthropic Messages via bearer token"
+            return f"{short}{via} · {key}" if key else f"{short} · no token: set {env}"
         return f"Anthropic API{via} · {key}" if key else "Anthropic API · no key: freehand login anthropic"
     if provider == providers.COPILOT:
         return "Using GitHub Copilot subscription (official SDK)"
@@ -3099,6 +3102,9 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
     key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
     if provider == "anthropic":
         if not key:
+            if cfg.get("auth") == "bearer":
+                raise connections.DiscoveryGuidance(f"No bearer token: set ${cfg.get('api_key_env')} to the token the "
+                                                    "service expects after \"Bearer\".")
             raise connections.DiscoveryGuidance("No Anthropic API key: `freehand login anthropic` saves one "
                                                 f"(or set ${cfg.get('api_key_env')}).")
         return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5, cfg=cfg)]
