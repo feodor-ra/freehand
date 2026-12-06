@@ -31,9 +31,9 @@ replaced by defaults and never written over.
 | `service_tier` | a tier name or `null` | none | `openai-responses` only: explicit processing tier; unset omits it |
 | `api_base` | a URL | the provider's own | where requests go; the OpenAI ones include `/v1` |
 | `api_key_env` | a variable name | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` | which key signs requests (see below) |
-| `auth` | `auto`, `chatgpt`, `api_key`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key |
+| `auth` | `auto`, `chatgpt`, `api_key`, `google`, `bearer`, `none` | `auto` | `auto` uses the ChatGPT sign-in when there is one, else the key; `bearer` (`anthropic` only) sends the `api_key_env` token as `Authorization: Bearer` (see below) |
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
-| `extra_headers` | `{"<header>": "<name>"}` (see below) | none | `openai-chat` only: extra headers for every request |
+| `extra_headers` | `{"<header>": "<name>"}` (see below) | none | `openai-chat` and `anthropic`: extra headers for every request |
 | `verify_tls` | `true`, `false` | `true` | whether the model service's certificate is checked (see below) |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `bash_timeout_s` | seconds | `120` | how long a command runs when the model does not say |
@@ -59,7 +59,7 @@ two connections may use the same model ID without sharing their settings.
    endpoint, key variable, gateway JSON or extra request parameters. New connections show these fields immediately.
 2. Save a key, refer to an environment variable, sign in with ChatGPT through **Accounts and keys**, or use
    no authentication for a local OpenAI-compatible server. ChatGPT sign-in requires the official Responses
-   endpoint; Anthropic Messages currently requires an API key.
+   endpoint; Anthropic Messages takes an API key or, for a proxy with a token of its own, a bearer token.
 3. Save the connection. **Load models** explicitly refreshes **that saved connection's** model list, even when
    another connection is the default. Save connection or credential changes first. Select a model or type its exact ID.
    Discovery is not an inference request and cannot prove that a returned model will accept an inference call.
@@ -394,6 +394,31 @@ They go only to this connection's Chat Completions and `/models` requests, and n
 redirected. `Authorization` and the headers Freehand sends itself cannot be replaced, and a missing or malformed
 value stops the request with an error. Gateway mode, the other providers and MCP servers are not affected. A
 variable in the environment is passed on to commands the model runs, unless `shell_environment_policy` leaves it out.
+
+The same setting serves an `anthropic` connection, for a proxy in front of the Messages API that wants a header
+next to the credential: the values go to its Messages and `/v1/models` requests, signed as described next.
+
+#### Bearer token for an Anthropic Messages proxy
+
+Some proxies in front of the Messages API check a token of their own and read it from `Authorization: Bearer`
+(Clude Code's `ANTHROPIC_AUTH_TOKEN` works this way). With `auth: "bearer"` the `api_key_env` token is sent there
+instead of in `x-api-key`; nothing else changes. The token is found like a key: in the environment first, then
+among the keys saved in `auth.json`.
+
+```json
+{
+  "provider": "anthropic",
+  "api_base": "https://llm-proxy.example",
+  "auth": "bearer",
+  "api_key_env": "LLM_PROXY_TOKEN",
+  "model": "example-model",
+  "extra_headers": {"X-Byok-Key": "LLM_PROXY_BYOK_KEY"}
+}
+```
+
+`X-Api-Key` is reserved like `Authorization`, so neither credential header can be replaced through `extra_headers`.
+With a bearer token or extra headers, an `anthropic` connection does not follow a redirect at all, so that neither
+is ever sent to another address. Other providers refuse `auth: "bearer"`: each of them has one way to send its key.
 
 ### Commands, trust and hooks
 

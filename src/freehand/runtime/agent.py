@@ -230,9 +230,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
         "provider": "openai-responses | anthropic | openai-chat: the API, and the native format of transcript.json",
         "api_key_env": "environment variable holding the API key; unset = no key (e.g. behind a proxy)",
-        "auth": "auto | chatgpt | api_key | google | none: auto uses the ChatGPT sign-in (`freehand login`) when there "
-                "is one, otherwise the API key from api_key_env, otherwise no Authorization header; google sends an "
-                "access token from the Google Cloud sign-in (Vertex AI)",
+        "auth": "auto | chatgpt | api_key | google | bearer | none: auto uses the ChatGPT sign-in (`freehand login`) "
+                "when there is one, otherwise the API key from api_key_env, otherwise no Authorization header; google "
+                "sends an access token from the Google Cloud sign-in (Vertex AI); bearer (anthropic only) sends the "
+                "api_key_env token as `Authorization: Bearer` instead of `x-api-key`",
         "stream": "stream responses as server-sent events; always on with a ChatGPT sign-in, which requires it",
         "prompt_cache_key": "send the session ID as prompt_cache_key and as the session_id header, so the provider routes "
                             "every turn of the session to the same prompt cache",
@@ -1092,7 +1093,8 @@ class Agent:
 
     # ---- model ------------------------------------------------------------------------------------------------------ #
     def credentials(self, force_refresh: bool = False) -> tuple[str | None, str]:
-        """The secret for the next call and which credential it is: "chatgpt", "google", "api_key" or "none"."""
+        """The secret for the next call and which credential it is: "chatgpt", "google", "api_key", "bearer" or
+        "none"."""
         if self.provider.name == _providers.COPILOT:
             return None, "copilot"
         mode = str(self.cfg.get("auth") or "auto")
@@ -1100,10 +1102,10 @@ class Agent:
             return _auth.google_token(force_refresh), "google"
         if plan_signs(self.cfg):
             return _auth.Store().access_token(force_refresh), "chatgpt"
-        if mode in ("auto", "api_key"):
+        if mode in ("auto", "api_key", "bearer"):
             key = _providers.api_key(self.cfg.get("api_key_env") or self.provider.api_key_env)
             if key:
-                return key, "api_key"
+                return key, "bearer" if mode == "bearer" and self.provider.name == _providers.ANTHROPIC else "api_key"
         return None, "none"
 
     def _retry_limit(self, key: str) -> int:

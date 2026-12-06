@@ -77,13 +77,14 @@ def _own_connection(cfg: dict[str, Any], *, unnamed_is_active: bool = False) -> 
 
 
 def model_extra_headers(cfg: dict[str, Any]) -> dict[str, str]:
-    """The extra_headers of the person's own connection with this address and key variable. Only that connection
-    is trusted with them: a session's config, which the model can edit, and --api-base are not."""
-    if cfg.get("provider") != CHAT or cfg.get("gateway"):
+    """The extra_headers of the person's own connection with this address and key variable, for the providers that
+    send them (Chat Completions and Anthropic Messages). Only that connection is trusted with them: a session's
+    config, which the model can edit, and --api-base are not."""
+    if cfg.get("provider") not in (CHAT, ANTHROPIC) or cfg.get("gateway"):
         return {}
+    default = (Chat if cfg.get("provider") == CHAT else Anthropic).api_key_env
     settings = _own_connection(cfg)
-    if settings is None or (settings.get("api_key_env") or Chat.api_key_env) != (
-            cfg.get("api_key_env") or Chat.api_key_env):
+    if settings is None or (settings.get("api_key_env") or default) != (cfg.get("api_key_env") or default):
         return {}
     return _auth.Store().model_headers(settings.get("extra_headers") or {})
 
@@ -1190,7 +1191,8 @@ VERTEX = re.compile(r"(?P<root>https?://[^/]+/v1)/projects/(?P<project>[^/]+)/lo
 
 
 def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
-                     google: bool = False, *, verify: ssl.SSLContext | None = None) -> Any:
+                     google: bool = False, *, verify: ssl.SSLContext | None = None, bearer: bool = False,
+                     extra_headers: dict[str, str] | None = None) -> Any:
     """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
     system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
     sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
@@ -1201,16 +1203,30 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
-    the model in the path and the API version in the body."""
+    the model in the path and the API version in the body.
+
+*bearer*: *api_key* is sent as `Authorization: Bearer` (a proxy that checks a token of its own, as Claude Code's
+    ANTHROPIC_AUTH_TOKEN does) instead of `x-api-key`. *extra_headers* are the connection's (see
+    model_extra_headers). The SDK's client follows redirects; with a bearer token or extra headers it does not,
+    so that no redirect carries them to another address."""
     import anthropic
+    secrets = bool(bearer or extra_headers)
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
+    if extra_headers:
+        kwargs["default_headers"] = extra_headers
     mounts = {"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None}
+    # The SDK's default is to follow them; the keyword is passed only when that must be turned off.
+    redirects = {"follow_redirects": False} if secrets else {}
+
+    def http_client(verify_: ssl.SSLContext | None) -> Any:
+        return (anthropic.DefaultHttpxClient(verify=verify_, mounts=mounts, **redirects) if verify_ is not None
+                else anthropic.DefaultHttpxClient(mounts=mounts, **redirects))
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
         # verify=None would be passed on as an explicit argument, so it is added only when there is a context.
-        kwargs["http_client"] = (anthropic.DefaultHttpxClient(verify=verify, mounts=mounts) if verify is not None
-                                 else anthropic.DefaultHttpxClient(mounts=mounts))
-    elif verify is not None:
-        kwargs["http_client"] = anthropic.DefaultHttpxClient(verify=verify)
+        kwargs["http_client"] = http_client(verify)
+    elif verify is not None or secrets:
+        kwargs["http_client"] = (anthropic.DefaultHttpxClient(verify=verify, **redirects) if verify is not None
+                                 else anthropic.DefaultHttpxClient(**redirects))
     vertex = VERTEX.fullmatch(base_url) if google else None
     if google and not vertex:
         raise ValueError(f"{base_url} is not a Vertex AI address like "
@@ -1218,7 +1234,7 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     if vertex:
         return anthropic.AnthropicVertex(access_token=api_key, project_id=vertex["project"],
                                          region=vertex["location"], **{**kwargs, "base_url": vertex["root"]})
-    return anthropic.Anthropic(api_key=api_key, **kwargs)
+    return anthropic.Anthropic(**{"auth_token" if bearer else "api_key": api_key}, **kwargs)
 
 
 class Anthropic:
@@ -1494,7 +1510,8 @@ class Anthropic:
                                                              f"set {agent.cfg.get('api_key_env') or self.api_key_env}"}}))
         verify: dict[str, Any] = {"verify": context} if (context := tls_context(agent.cfg)) is not None else {}
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google", **verify)
+                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google",
+                                  bearer=kind == "bearer", extra_headers=model_extra_headers(agent.cfg), **verify)
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)

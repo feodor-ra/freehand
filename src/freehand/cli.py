@@ -394,11 +394,11 @@ def cmd_models(args: argparse.Namespace) -> int:
                 print(session.credentials_problem({"provider": name}) or f"Set {env}.", file=sys.stderr)
                 return 1
             connection = {"provider": name, "api_base": base, "api_key_env": env, "gateway": gw,
+                          "auth": (settings.get("auth") if mine else None) or "auto",
                           "connection_id": settings.get("active_connection")}
             if name == providers.ANTHROPIC:
-                options = {"cfg": connection} if not providers.verify_tls(connection) else {}
                 models = [{"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
-                          for m in session.refresh_models(key, base, name, timeout=5, **options)]
+                          for m in session.refresh_models(key, base, name, timeout=5, cfg=connection)]
             else:
                 # Extra headers and an unverified service go along only when there are any.
                 options: dict[str, Any] = {}
