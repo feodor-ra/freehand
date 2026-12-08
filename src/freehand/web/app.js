@@ -2481,8 +2481,8 @@ function setState(state) {
   drawModel();
   $("more").disabled = !state;
   if (state) $("new").removeAttribute("aria-current"); else $("new").setAttribute("aria-current", "page");
-  if (!state) { setChanges(null); hint(); return; }
   hint();
+  if (!state) setChanges(null);
 }
 
 // The tab's title: the session's, after a mark while a session works (● ) or one finished unseen (✓ ).
@@ -2658,7 +2658,36 @@ function hint() {
       : `Enter sends for the next step · ${MOD}Enter queues · Esc stops`)
     : view.state && view.state.elsewhere ? "Working in another Freehand window or terminal: followed here as it goes"
       : `Enter sends · ${MOD}Enter queues · Shift+Enter new line`;
-  $("hint").replaceChildren(el("span", "", left));
+  $("hint").replaceChildren(el("span", "", left), contextBar());
+}
+
+// How full the model's context is, as the CLI's footer bar shows it: the share of the window the last request used.
+// Hidden until the first request reports it, and for a model whose window is not known. Pressed, it is the
+// /context command: the model's context opens.
+function contextBar() {
+  if (!view.contextBar) {
+    const bar = el("button", "context");
+    bar.id = "context";
+    bar.type = "button";
+    bar.setAttribute("role", "progressbar");
+    bar.addEventListener("click", () => showContext());
+    bar.append(el("span", "track"), el("span", "pct"));
+    view.contextBar = bar;
+  }
+  const bar = view.contextBar, st = view.state;
+  const share = st && st.context_share, window = st && st.context_window;
+  bar.hidden = !(st && share != null && window);
+  if (bar.hidden) return bar;
+  const pct = Math.round(share * 100);
+  const fill = bar.querySelector(".fill") || bar.querySelector(".track").appendChild(el("span", "fill"));
+  fill.style.width = `${share * 100}%`;
+  bar.querySelector(".pct").textContent = `${pct}%`;
+  bar.title = `${tokens(st.context_tokens)} of ${tokens(window)} tokens in context · look inside`;
+  bar.setAttribute("aria-valuenow", String(pct));
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-label", `${tokens(st.context_tokens)} of ${tokens(window)} tokens in context`);
+  return bar;
 }
 
 // ---- the sidebar --------------------------------------------------------------------------------------------------
